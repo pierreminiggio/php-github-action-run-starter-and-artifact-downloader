@@ -8,10 +8,10 @@ use PierreMiniggio\GithubActionRunCreator\GithubActionRunCreator;
 use PierreMiniggio\GithubActionRunDeleter\GithubActionRunDeleter;
 use PierreMiniggio\GithubActionRunDetailer\GithubActionRunDetailer;
 use PierreMiniggio\GithubActionRunsLister\GithubActionRunsLister;
+use PierreMiniggio\GithubActionRunStarter\GithubActionRunner;
+use PierreMiniggio\GithubActionRunStarter\GithubActionRunStarterException;
 use PierreMiniggio\GithubActionRunStarterAndArtifactDownloader\Service\ActionRunStarter;
 use PierreMiniggio\GithubActionRunStarterAndArtifactDownloader\Service\RunCompletionResolver;
-use PierreMiniggio\GithubStatusesEnum\ConclusionsEnum;
-use PierreMiniggio\GithubStatusesEnum\GithubStatusesEnum;
 
 class GithubActionRunStarterAndArtifactDownloader
 {
@@ -19,17 +19,20 @@ class GithubActionRunStarterAndArtifactDownloader
 
     private RunCompletionResolver $runCompletionResolver;
 
+    private GithubActionRunner $runner;
+
     public function __construct(
         GithubActionRunsLister $runLister,
         GithubActionRunCreator $runCreator,
         MostRecentRunFinder $mostRecentRunFinder,
-        private GithubActionRunDetailer $runDetailer,
+        GithubActionRunDetailer $runDetailer,
         GithubActionRunArtifactsLister $artifactLister,
         GithubActionArtifactDownloader $artifactDownloader,
         GithubActionRunDeleter $runDeleter
     )
     {
         $this->runStarter = new ActionRunStarter($runLister, $runCreator, $mostRecentRunFinder);
+        $this->runner = new GithubActionRunner($this->runStarter, $runDetailer);
         $this->runCompletionResolver = new RunCompletionResolver($artifactLister, $artifactDownloader, $runDeleter);
     }
 
@@ -53,36 +56,19 @@ class GithubActionRunStarterAndArtifactDownloader
         bool $deleteAfterDownloading = false
     ): array
     {
-        $currentRun = $this->runStarter->startAndLocateRun(
-            $token,
-            $owner,
-            $repo,
-            $workflowIdOrWorkflowFileName,
-            $inputs,
-            $ref
-        );
-
-        while ($currentRun->status !== GithubStatusesEnum::COMPLETED) {
-            sleep($refreshTime);
-            $currentRun = $this->runDetailer->find($owner, $repo, $currentRun->id, $token);
-        }
-
-        if ($currentRun->conclusion !== ConclusionsEnum::SUCCESS) {
-            if ($retries === 0) {
-                throw new GithubActionRunStarterAndArtifactDownloaderException("Run {$currentRun->id} failed");
-            }
-
-            return $this->runActionAndGetArtifacts(
+        try {
+            $currentRun = $this->runner->runToCompletion(
                 $token,
                 $owner,
                 $repo,
                 $workflowIdOrWorkflowFileName,
                 $refreshTime,
-                $retries - 1,
+                $retries,
                 $inputs,
-                $ref,
-                $deleteAfterDownloading
+                $ref
             );
+        } catch (GithubActionRunStarterException $e) {
+            throw GithubActionRunStarterAndArtifactDownloaderException::makeFromSharedException($e);
         }
 
         return $this->runCompletionResolver->resolve($token, $owner, $repo, $currentRun, $deleteAfterDownloading);
